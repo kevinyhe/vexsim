@@ -68,7 +68,7 @@ from . import override_field as of
 from . import pieces
 from .arena import Part, outline_part, profile_part
 from .chassis import Chassis
-from .motor import Motor
+from .motor import Motor, v5_5_5w, v5_11w
 from .mujoco_drive import Lump, add_drivetrain
 from .units import DEG, INCH
 
@@ -180,6 +180,19 @@ GUESSES: Dict[str, str] = {
                    "rails, 0.4 to 2.4 in up, and its deck, 4.8 to 5.0 in up, so the robot's CG is the owner's "
                    "3.5 in up: 89% on the rails. With the roller's motor up by its axle and the brain lying on "
                    "the deck the frame would have to sit 0.9 in up, under its own rails.",
+    "Other frames and drives": "On a frame of another size (`presets.override_cascade(length_in, width_in, "
+                               "mass_lb)`) the bite, the lift and its motors and drum keep their distance from the "
+                               "frame's front; the battery, brain, air tank, radio and roller keep theirs from its "
+                               "back; the roller's posts, rollers and chain keep theirs from its sides; and the "
+                               "wheels stay 0.5 in inside the sides with the end axles 2.25 in inside the ends. Each "
+                               "drive motor sits 1.25 in toward the middle from its wheel's axle and 1.45 in inside "
+                               "it, and each wheel's gears 0.85 in inside the wheel, which on the owner's frame is "
+                               "where they were laid out. The 55 W drive's two 5.5 W motors weigh 110 g each: "
+                               "`presets.six_motor_55w` puts them 0.1 lb under an 11 W motor's 155 g. A robot "
+                               "heavier or lighter than 14 lb has that much more or less frame, 1.8 in up, so its "
+                               "CG is lower or higher than 3.5 in. The frame must be at least 11.68 in long, for "
+                               "the bite, the rails, the flaps turning 0.5 in clear behind them and the roller's "
+                               "axle, and 11 in wide, for 1 in of frame beside the bite's mouth.",
     "Stage masses": "0.12 kg for each of the four moving stages and for the fixed one: two 12.9 in aluminium "
                     "rails of about 0.04 kg each, bearings and a cross brace. With 0.28 kg stages no split of "
                     "the frame put the CG as low as 3.5 in. 0.50 kg for the carriage with the claw, its piston "
@@ -510,52 +523,146 @@ LIFT_HEIGHTS: Dict[str, float] = {name: round(height, 2) for name, height in {
 
 # ----------------------------------------------------------------- mass
 
+#: The frame the layout below was laid out on: the owner's, inches
+REFERENCE_LENGTH_IN = 15.0
+REFERENCE_WIDTH_IN = 12.5
+FRONT, BACK = 1, -1
+
+
+def frame_half_size(chassis: Chassis) -> Tuple[float, float]:
+    """Half the frame's length and half its width, inches."""
+    return round(chassis.length / INCH, 6) / 2.0, round(chassis.width / INCH, 6) / 2.0
+
+
+def frame_growth(chassis: Chassis) -> Tuple[float, float]:
+    """How much further out each end and each side of the frame is than the owner's 15 x 12.5 in frame's, inches."""
+    half_length, half_width = frame_half_size(chassis)
+    return half_length - REFERENCE_LENGTH_IN / 2.0, half_width - REFERENCE_WIDTH_IN / 2.0
+
+
 @dataclass(frozen=True)
 class Mass:
     """A part of the robot that does not move on it: kg, and a box from its middle (x forward, y left, z up,
-    inches from the middle of the drivetrain on the floor) out `half` either way."""
+    inches from the middle of the drivetrain on the floor) out `half` either way, on the owner's frame.  On
+    another frame it keeps its distance from the `end` it is built on, and from the frame's side if it is
+    `on_the_side`."""
     name: str
     kg: float
     center: Tuple[float, float, float]
     half: Tuple[float, float, float]
+    end: int = BACK
+    on_the_side: bool = False
+
+    def on_frame(self, longer: float, wider: float) -> "Mass":
+        """The part on a frame whose ends are `longer` and whose sides are `wider` further out, inches."""
+        x, y, z = self.center
+        out = math.copysign(wider, y) if self.on_the_side else 0.0
+        return Mass(self.name, self.kg, (x + self.end * longer, y + out, z), self.half, self.end, self.on_the_side)
 
 
-def _sides(name: str, kg: float, x: float, y: float, z: float, half) -> List[Mass]:
+def _sides(name: str, kg: float, x: float, y: float, z: float, half, end: int = BACK,
+           on_the_side: bool = False) -> List[Mass]:
     """The same part on the left and on the right."""
-    return [Mass(f"{name} {side_name}", kg, (x, side * y, z), half) for side_name, side in (("left", 1.0), ("right", -1.0))]
+    return [Mass(f"{name} {side_name}", kg, (x, side * y, z), half, end, on_the_side)
+            for side_name, side in (("left", 1.0), ("right", -1.0))]
 
 
-def _corners(name: str, kg: float, x: float, y: float, z: float, half) -> List[Mass]:
-    """The same part at each corner."""
-    return [mass for end_name, end in (("front", 1.0), ("back", -1.0))
-            for mass in _sides(f"{name} {end_name}", kg, end * x, y, z, half)]
-
-
-#: Where the parts that do not ride the lift sit.  The frame is whatever
-#: mass the rest leave of the robot's, split between its rails and its deck.
+#: Where the parts that do not ride the lift sit, the drive's motors and
+#: gears apart (`drive_masses`).  The lift's parts keep their distance from
+#: the frame's front, the rest from its back, and the roller's posts and
+#: chain from its sides.  The frame is whatever mass the rest leave of the
+#: robot's, split between its rails and its deck.
 MASSES: Tuple[Mass, ...] = tuple(
-    _corners("drive motor", 0.155, 4.0, 4.3, 1.8, (1.1, 0.65, 1.1))
-    + _corners("drive gears", 0.06, 5.25, 4.9, 1.6, (1.0, 0.3, 1.0))
-    + _sides("lift motor", 0.155, -0.3, 2.3, DRUM_AT[1], (0.65, 1.1, 1.1))
-    + [Mass("lift motor middle", 0.155, (-0.3, 0.0, DRUM_AT[1]), (0.65, 1.1, 1.1))]
+    _sides("lift motor", 0.155, -0.3, 2.3, DRUM_AT[1], (0.65, 1.1, 1.1), FRONT)
+    + [Mass("lift motor middle", 0.155, (-0.3, 0.0, DRUM_AT[1]), (0.65, 1.1, 1.1), FRONT)]
     + [Mass("battery", 0.35, (-5.0, 0.0, 2.3), (2.75, 1.3, 0.8)),
        Mass("brain", 0.285, (-5.0, 2.6, 2.5), (2.25, 0.5, 1.5)),
        Mass("air tank and valve", 0.15, (-3.0, -2.8, 1.4), (2.75, 0.8, 0.8)),
        Mass("radio", 0.05, (-6.5, 4.0, 5.4), (0.6, 0.6, 0.4))]
-    + _sides("fixed stage", 0.06, 1.32, 4.75, 11.45, (0.75, 0.15, 6.45))
-    + _sides("roller post", 0.03, -5.75, 4.5, 9.22, (0.25, 0.25, 4.22))
+    + _sides("fixed stage", 0.06, 1.32, 4.75, 11.45, (0.75, 0.15, 6.45), FRONT)
+    + _sides("roller post", 0.03, -5.75, 4.5, 9.22, (0.25, 0.25, 4.22), on_the_side=True)
     + [Mass("roller motor", 0.155, (-6.3, -3.3, 3.2), (1.1, 0.65, 1.1)),
-       Mass("roller chain and sprockets", 0.04, (-5.75, -3.95, 8.35), (0.8, 0.15, 5.15))])
-#: How the frame's rails share what of its mass is not on the deck: the
-#: sides, the back, and the front beside the bite, 0.4 to 2.4 in up
-FRAME_RAILS: Tuple[Tuple[str, float, Tuple[float, float, float], Tuple[float, float, float]], ...] = (
-    ("frame side left", 0.3, (0.0, 5.75, 1.4), (7.5, 0.5, 1.0)),
-    ("frame side right", 0.3, (0.0, -5.75, 1.4), (7.5, 0.5, 1.0)),
-    ("frame back", 0.2, (-7.0, 0.0, 1.4), (0.5, 5.25, 1.0)),
-    ("frame front left", 0.1, (5.0, 5.0, 1.4), (2.5, 1.25, 1.0)),
-    ("frame front right", 0.1, (5.0, -5.0, 1.4), (2.5, 1.25, 1.0)),
-)
-FRAME_DECK = ("frame deck", (-2.0, 0.0, 4.9), (5.5, 5.25, 0.1))
+       Mass("roller chain and sprockets", 0.04, (-5.75, -3.95, 8.35), (0.8, 0.15, 5.15), on_the_side=True)])
+#: kg of each drive motor by its `MotorSpec.name`, and of the gears on each driven wheel
+DRIVE_MOTOR_KG = {v5_11w().name: 0.155, v5_5_5w().name: 0.11}
+DRIVE_GEARS_KG = 0.06
+#: A drive motor sits this far toward the robot's middle from its wheel's
+#: axle, front to back and side to side, and a wheel's gears this far inside
+#: the wheel, inches
+DRIVE_MOTOR_FROM_AXLE = (1.25, 1.45)
+DRIVE_GEARS_INSIDE_WHEEL = 0.85
+DRIVE_MOTOR_HALF = (1.1, 0.65, 1.1)
+DRIVE_GEARS_HALF = (1.0, 0.3, 1.0)
+DRIVE_MOTOR_UP, DRIVE_GEARS_UP = 1.8, 1.6
+#: What a side's driven wheels are called, front to back
+WHEEL_PLACES = {2: ("front", "back"), 3: ("front", "middle", "back")}
+#: The frame's rails are 0.4 to 2.4 in up and 1 in wide; its deck is 4.8 to 5.0 in up
+FRAME_RAIL_UP, FRAME_RAIL_HALF_HEIGHT, FRAME_RAIL_HALF_WIDTH = 1.4, 1.0, 0.5
+FRAME_DECK_UP, FRAME_DECK_HALF_THICKNESS = 4.9, 0.1
+#: The deck stops this far behind the frame's front, behind the bite
+FRAME_DECK_BEHIND_FRONT = 4.0
+#: Half the length and half the width of each front rail, beside the bite
+FRAME_FRONT_RAIL_HALF = (2.5, 1.25)
+#: How the frame's rails share what of its mass is not on the deck: each
+#: side, the back, and each front rail
+FRAME_RAIL_SHARES = dict(side=0.3, back=0.2, front=0.1)
+
+
+def drive_masses(chassis: Chassis) -> List[Mass]:
+    """Each drive motor beside its wheel, toward the robot's middle, then each driven wheel's gears inside it."""
+    placed = []
+    for side_name, units in (("left", chassis.left_units()), ("right", chassis.right_units())):
+        driven = sorted((unit for unit in units if unit.driven), key=lambda unit: -unit.x)
+        if len(driven) not in WHEEL_PLACES:
+            raise ValueError(f"{chassis.name} has {len(driven)} driven wheels a side; the cascade robot's mass is "
+                             f"laid out for {' or '.join(str(count) for count in WHEEL_PLACES)}")
+        placed += [(place, side_name, unit) for place, unit in zip(WHEEL_PLACES[len(driven)], driven)]
+    motors, gears = [], []
+    for place, side_name, unit in sorted(placed, key=lambda item: -item[2].x):
+        x, y = round(unit.x / INCH, 6), round(unit.y / INCH, 6)
+        motor_x = x - math.copysign(DRIVE_MOTOR_FROM_AXLE[0], x) if x else 0.0
+        motor_y = y - math.copysign(DRIVE_MOTOR_FROM_AXLE[1], y)
+        motors.append(Mass(f"drive motor {place} {side_name}", sum(DRIVE_MOTOR_KG[m.spec.name] for m in unit.motors),
+                           (round(motor_x, 6), round(motor_y, 6), DRIVE_MOTOR_UP), DRIVE_MOTOR_HALF))
+        gears.append(Mass(f"drive gears {place} {side_name}", DRIVE_GEARS_KG,
+                          (x, round(y - math.copysign(DRIVE_GEARS_INSIDE_WHEEL, y), 6), DRIVE_GEARS_UP),
+                          DRIVE_GEARS_HALF))
+    return motors + gears
+
+
+def frame_rails(chassis: Chassis) -> List[Tuple[str, float, Tuple[float, float, float], Tuple[float, float, float]]]:
+    """The frame's rails: (name, share of the rails' mass, middle, half size), inches."""
+    half_length, half_width = frame_half_size(chassis)
+    rail, tall = FRAME_RAIL_HALF_WIDTH, FRAME_RAIL_HALF_HEIGHT
+    front_long, front_wide = FRAME_FRONT_RAIL_HALF
+    share = FRAME_RAIL_SHARES
+    return [("frame side left", share["side"], (0.0, half_width - rail, FRAME_RAIL_UP), (half_length, rail, tall)),
+            ("frame side right", share["side"], (0.0, -(half_width - rail), FRAME_RAIL_UP), (half_length, rail, tall)),
+            ("frame back", share["back"], (-(half_length - rail), 0.0, FRAME_RAIL_UP),
+             (rail, half_width - 2.0 * rail, tall)),
+            ("frame front left", share["front"], (half_length - front_long, half_width - front_wide, FRAME_RAIL_UP),
+             (front_long, front_wide, tall)),
+            ("frame front right", share["front"], (half_length - front_long, -(half_width - front_wide), FRAME_RAIL_UP),
+             (front_long, front_wide, tall))]
+
+
+def frame_deck(chassis: Chassis) -> Tuple[str, Tuple[float, float, float], Tuple[float, float, float]]:
+    """The frame's deck, from its back to behind the bite: (name, middle, half size), inches."""
+    half_length, half_width = frame_half_size(chassis)
+    half_deck = half_length - FRAME_DECK_BEHIND_FRONT / 2.0
+    return ("frame deck", (half_deck - half_length, 0.0, FRAME_DECK_UP),
+            (half_deck, half_width - 2.0 * FRAME_RAIL_HALF_WIDTH, FRAME_DECK_HALF_THICKNESS))
+
+
+def placed_masses(chassis: Chassis) -> List[Mass]:
+    """Every part that does not ride the lift, where it sits on `chassis`'s frame."""
+    longer, wider = frame_growth(chassis)
+    return drive_masses(chassis) + [mass.on_frame(longer, wider) for mass in MASSES]
+
+
+def drum_forward(chassis: Chassis) -> float:
+    """How far ahead of the middle of the drivetrain the lift's drum is, inches."""
+    return DRUM_AT[0] + frame_growth(chassis)[0]
 
 
 def moving_mass(g: CascadeGeometry) -> float:
@@ -580,13 +687,14 @@ def lumps(chassis: Chassis, riding: List[Tuple[float, float]]) -> List[Lump]:
     The frame takes the mass the rest leave of the robot's, split between its
     rails and its deck so the robot's CG is the chassis's `cg_height` up."""
     to_m = lambda values: tuple(v * INCH for v in values)  # noqa: E731
-    out = [Lump(m.name, m.kg, to_m(m.center), to_m(m.half)) for m in MASSES]
-    placed = ([(m.kg, m.center[2] * INCH) for m in MASSES] + riding + [(DRUM_MASS_KG, DRUM_AT[1] * INCH)]
+    masses = placed_masses(chassis)
+    out = [Lump(m.name, m.kg, to_m(m.center), to_m(m.half)) for m in masses]
+    placed = ([(m.kg, m.center[2] * INCH) for m in masses] + riding + [(DRUM_MASS_KG, DRUM_AT[1] * INCH)]
               + [(u.wheel.mass, u.radius) for u in chassis.wheel_units])
     frame = chassis.mass - sum(kg for kg, _ in placed)
     if frame <= 0.0:
         raise ValueError(f"the parts weigh more than the robot's {chassis.mass:.2f} kg")
-    rails_z, deck_z = FRAME_RAILS[0][2][2] * INCH, FRAME_DECK[1][2] * INCH
+    rails_z, deck_z = FRAME_RAIL_UP * INCH, FRAME_DECK_UP * INCH
     frame_z = (chassis.mass * chassis.cg_height - sum(kg * z for kg, z in placed)) / frame
     on_deck = (frame_z - rails_z) / (deck_z - rails_z)
     if not 0.0 <= on_deck <= 1.0:
@@ -594,8 +702,8 @@ def lumps(chassis: Chassis, riding: List[Tuple[float, float]]) -> List[Lump]:
                          f"robot's CG {chassis.cg_height / INCH:.2f} in up, outside its rails and deck "
                          f"({rails_z / INCH:.1f} to {deck_z / INCH:.1f} in)")
     out += [Lump(name, frame * (1.0 - on_deck) * share, to_m(center), to_m(half))
-            for name, share, center, half in FRAME_RAILS]
-    name, center, half = FRAME_DECK
+            for name, share, center, half in frame_rails(chassis)]
+    name, center, half = frame_deck(chassis)
     out.append(Lump(name, frame * on_deck, to_m(center), to_m(half)))
     return out
 
@@ -737,6 +845,10 @@ class PneumaticClaw:
 
 LIFT_PARTS = ("claw", "carriage")
 FRAME_BLOCK = "frame behind the bite"
+#: The least frame on each side of the bite's mouth, and the least gap
+#: between the lift's rails and the roller's turning flaps, inches
+FRAME_BESIDE_BITE = 1.0
+FLAP_CLEARANCE = 0.5
 #: Each jaw's layers from the bottom up, and the two sides of the V in each
 JAW_LAYERS = ("cup band", "recess", "pin band")
 JAW_PIECES = ("back", "front")
@@ -865,7 +977,7 @@ class CascadeRobot:
         shaped = [(masses[c.key], (c.part.bottom + c.part.top) / 2.0) for c in self.components(chassis)
                   if c.key in masses]
         bodies = {ROBOT: add_drivetrain(spec, chassis, lumps(chassis, shaped), ROBOT)}
-        drum = bodies[ROBOT].add_body(name=DRUM, pos=[DRUM_AT[0] * INCH, 0.0, DRUM_AT[1] * INCH])
+        drum = bodies[ROBOT].add_body(name=DRUM, pos=[drum_forward(chassis) * INCH, 0.0, DRUM_AT[1] * INCH])
         drum.explicitinertial = True
         drum.mass = DRUM_MASS_KG
         drum.inertia = [DRUM_MASS_KG * (g.drum_diameter * INCH / 2.0) ** 2 / 2.0] * 3
@@ -1104,10 +1216,28 @@ class CascadeRobot:
         """The inside edge of the bumpers, which follow the frame's outline."""
         return _inset(self.frame_outline(chassis), self.geometry.bumper_thickness * INCH)
 
+    def smallest_frame(self) -> Tuple[float, float]:
+        """The shortest and the narrowest frame the robot fits on, inches: the
+        bite, the lift's rails, room for the roller's flaps to turn behind
+        them and the roller's axle end to end, and the bite's mouth with
+        `FRAME_BESIDE_BITE` of frame for the wheels on each side."""
+        g = self.geometry
+        length = g.rail_front_back + g.rail_depth + g.flap_tip_reach + FLAP_CLEARANCE + g.roller_axle_in_from_back
+        return length, 2.0 * (g.bite_mouth_half_width + FRAME_BESIDE_BITE)
+
+    def check_frame(self, chassis) -> None:
+        """Raise ValueError if the frame is too small for the bite, the lift and the roller."""
+        shortest, narrowest = self.smallest_frame()
+        length, width = chassis.length / INCH, chassis.width / INCH
+        if length < shortest - 1e-9 or width < narrowest - 1e-9:
+            raise ValueError(f"a {length:.2f} x {width:.2f} in frame is too small for the cascade robot: its bite, "
+                             f"lift and roller need at least {shortest:.2f} x {narrowest:.2f} in")
+
     def components(self, chassis) -> List[Component]:
         """Every solid piece of the robot with the lift down and the claw open."""
         size = (chassis.length, chassis.width)
         if size not in self._components:
+            self.check_frame(chassis)
             self._components[size] = (self._frame_components(chassis) + self._stage_components(chassis)
                                       + self._claw_components(chassis) + self._roller_components(chassis))
         return self._components[size]
@@ -1215,14 +1345,16 @@ class CascadeRobot:
         axle = self.roller_axle(chassis)
         half_axle = g.roller_axle_size * INCH / 2.0
         post_half = g.roller_post_size * INCH / 2.0
+        _, wider = frame_growth(chassis)
+        post_from_center = (g.roller_post_from_center + wider) * INCH
+        roller_from_center = g.roller_middle_from_center + wider
         out = []
         for side_name, side in (("left", 1.0), ("right", -1.0)):
-            y0, y1 = sorted((side * (g.roller_post_from_center * INCH - post_half),
-                             side * (g.roller_post_from_center * INCH + post_half)))
+            y0, y1 = sorted((side * (post_from_center - post_half), side * (post_from_center + post_half)))
             out.append(Component(f"roller post {side_name}",
                                  Part("roller post", axle.forward - post_half, axle.forward + post_half, y0, y1,
                                       g.frame_top * INCH, axle.up - half_axle), (FRAME_BLOCK,)))
-        channel_inner = (g.roller_middle_from_center - g.roller_channel_width / 2.0) * INCH
+        channel_inner = (roller_from_center - g.roller_channel_width / 2.0) * INCH
         out.append(Component("roller axle", profile_part("roller axle", _square(axle.forward, axle.up, half_axle),
                                                          -channel_inner, channel_inner),
                              ("roller post left", "roller post right"), hinges=(axle,)))
@@ -1235,7 +1367,7 @@ class CascadeRobot:
             side_view = [(axle.forward - reach, axle.up - depth), (axle.forward + reach, axle.up - depth),
                          (axle.forward + reach, axle.up + depth), (axle.forward - reach, axle.up + depth)]
             out.append(Component(channel, profile_part("roller", side_view, y0, y1), ("roller axle",), hinges=(axle,)))
-            middle = side * g.roller_middle_from_center * INCH
+            middle = side * roller_from_center * INCH
             fy0, fy1 = middle - g.flap_width * INCH / 2.0, middle + g.flap_width * INCH / 2.0
             for end_name, end in zip(FLAP_ENDS, (-1.0, 1.0)):
                 root = Hinge(f"roller flap {side_name} {end_name}", axle.forward + end * reach, axle.up)
