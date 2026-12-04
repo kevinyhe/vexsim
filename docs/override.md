@@ -107,7 +107,19 @@ time in Skills, through the red Loaders.
 
 Built like the cascade-lift robots teams built for Override (sources in
 `cascade.SOURCES`). Use it with `presets.override_cascade()`: 4 x 11 W blue
-on 2.75 in omnis at 450 rpm.
+on 2.75 in omnis at 450 rpm. `presets.override_cascade_55w()` is the same
+robot on Override's whole 55 W drive: six 2.75 in omnis at 450 rpm, the
+middle wheel on each side turned by a 5.5 W motor.
+
+Both take another frame and weight:
+`presets.override_cascade_55w(length_in=16, width_in=13, mass_lb=15)`. The
+frame must be at least 11.68 x 11 in. The bite, the lift and the claw keep
+their distance from the frame's front, the battery, brain, air tank and
+roller keep theirs from its back, and the wheels and the roller's posts
+follow its sides. Weight added to or taken off the owner's 14 lb is frame,
+1.8 in up, so a 20 lb robot's CG is 3.0 in up and an 11 lb robot's 4.0 in
+(`cascade.GUESSES`, "Other frames and drives"). The table below is the
+owner's 15 x 12.5 in, 14 lb robot.
 
 | Part | Model |
 | --- | --- |
@@ -118,7 +130,7 @@ on 2.75 in omnis at 450 rpm.
 | Roller | one green motor through 12:36 chain, 67 rpm. Axle 13.5 in up, 1.75 in in from the back. Two rubber flaps a side, tips 2.5 in from the axle and 0.75 in behind the frame; 3 N bends a tip 30 degrees; friction 0.55. Back on the wall at a Toggle with the roller at 12 V, each flap turns the bar one face, top toward the wall: the first in under 0.65 s, 360 degrees in under 1.6 s. With the drive at 0 V the first flap pushes the robot out of reach. Run backward, it does not turn the Toggle. |
 | Mass | 6.35 kg (14.0 lb), measured. VEX's masses for the 8 motors, battery and brain; 0.98 kg of lift that moves; 3.50 kg of frame and the rest, placed to put the CG 3.5 in up with the lift down (`cascade.GUESSES`, "Mass layout"). |
 | Tipping | over the nose past 69.4 degrees with the lift down, 46.9 fully up; sideways past 38.9 fully up, where the wheels sink into the foam and the frame edge touches first. Braking from full speed with the lift up lifts the back wheels under 2 degrees. |
-| Size and power | `robot.extent(chassis)`: inside 18 in at the start with the preload, 49.97 in tall fully up. `robot.motor_watts()`: 33 W lift, 11 W roller; with the 44 W drive that is the 88 W `<R11>` allows. |
+| Size and power | `robot.extent(chassis)`: inside 18 in at the start with the preload, 49.97 in tall fully up. `robot.motor_watts()`: 33 W lift, 11 W roller; with the 44 W drive that is the 88 W `<R11>` allows, and with the 55 W drive it is 99 W. |
 
 `robot.components(chassis)` lists every solid piece with the lift down and
 the claw open, and what each rests on. `robot.parts(chassis)` moves them

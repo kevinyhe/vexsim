@@ -87,31 +87,80 @@ def six_motor_55w(mass_lb: float = 16.3) -> Chassis:
         track_width_in=11.5, wheel_base_in=11.0,
         name="6m 55 W: 4 blue 36:48 + 2 x 5.5 W, 450 rpm 3.25 omni",
     )
+    _middle_wheels_on_5_5w(chassis)
+    return chassis
+
+
+def _middle_wheels_on_5_5w(chassis: Chassis) -> None:
+    """Put one 5.5 W motor on each side's middle driven wheel, geared to the
+    450 rpm the blue 36:48 wheels turn at."""
     for side in (chassis.left_units(), chassis.right_units()):
-        middle = sorted(side, key=lambda unit: unit.x)[1]
+        middle = sorted((unit for unit in side if unit.driven), key=lambda unit: unit.x)[1]
         middle.motors = [Motor(spec=v5_5_5w(), cartridge="green", name=middle.motors[0].name)]
         middle.gear_ratio = (12.0 / 36.0) * (48.0 / 36.0)
         middle.efficiency = 0.95 ** 2
     chassis.invalidate_motor_cache()
-    return chassis
 
 
-def override_cascade() -> Chassis:
+#: The owner's Override cascade robot: its frame, its weight with the battery, and its CG with the lift down
+OVERRIDE_CASCADE_LENGTH_IN = 15.0
+OVERRIDE_CASCADE_WIDTH_IN = 12.5
+OVERRIDE_CASCADE_LB = 14.0
+OVERRIDE_CASCADE_CG_IN = 3.5
+#: How far inside the frame's sides and ends the wheels' middles are, inches
+OVERRIDE_CASCADE_WHEEL_INSET_IN = 0.5
+OVERRIDE_CASCADE_AXLE_INSET_IN = 2.25
+#: Weight added to or taken off the owner's 14 lb is frame, whose middle is this far up (`cascade.lumps`)
+OVERRIDE_CASCADE_FRAME_CG_IN = 1.8
+
+
+def _override_cascade_drive(wheels_per_side: int, name: str, length_in: float, width_in: float,
+                            mass_lb: float) -> Chassis:
+    """A blue 36:48 drive on 2.75 in omnis under the cascade robot's frame,
+    `length_in` by `width_in`, with one sprung sideways tracking wheel at the
+    centre.  The wheels stay 0.5 in inside the frame's sides and the end
+    axles 2.25 in inside its ends, as on the owner's 15 x 12.5 in frame."""
+    cg_in = ((OVERRIDE_CASCADE_LB * OVERRIDE_CASCADE_CG_IN
+              + (mass_lb - OVERRIDE_CASCADE_LB) * OVERRIDE_CASCADE_FRAME_CG_IN) / mass_lb)
+    chassis = differential_drive(
+        mass_lb=mass_lb, wheel="omni_2.75", cartridge="blue",
+        motors_per_side=wheels_per_side, wheels_per_side=wheels_per_side,
+        external_ratio=48.0 / 36.0,
+        track_width_in=width_in - 2.0 * OVERRIDE_CASCADE_WHEEL_INSET_IN,
+        wheel_base_in=length_in - 2.0 * OVERRIDE_CASCADE_AXLE_INSET_IN,
+        cg_height_in=cg_in, length_in=length_in, width_in=width_in,
+        name=name,
+    )
+    return add_sideways_tracking_wheel(chassis, diameter_in=2.0)
+
+
+def override_cascade(length_in: float = OVERRIDE_CASCADE_LENGTH_IN, width_in: float = OVERRIDE_CASCADE_WIDTH_IN,
+                     mass_lb: float = OVERRIDE_CASCADE_LB) -> Chassis:
     """The drive of the robot's owner's Override cascade robot (2026-11-04/05):
     4 blue-cartridge motors geared 36:48 on 2.75 in omnis -- 450 rpm, 44 W.
     About 14 lb with the battery, its CG about 3.5 in up with the lift down.
     One sprung, unpowered tracking wheel at the centre of rotation measures
     how far it slides sideways; its 2 in size is a guess.
+
+    Another frame size moves the wheels with the frame.  Another weight is
+    more or less frame, 1.8 in up, so a heavier robot's CG is lower.
     """
-    chassis = differential_drive(
-        mass_lb=14.0, wheel="omni_2.75", cartridge="blue",
-        motors_per_side=2, wheels_per_side=2,
-        external_ratio=48.0 / 36.0,
-        track_width_in=11.5, wheel_base_in=10.5,
-        cg_height_in=3.5,
-        name="Override cascade: 4m 450rpm 36:48 2.75 omni + sideways tracking",
-    )
-    return add_sideways_tracking_wheel(chassis, diameter_in=2.0)
+    return _override_cascade_drive(2, "Override cascade: 4m 450rpm 36:48 2.75 omni + sideways tracking",
+                                   length_in, width_in, mass_lb)
+
+
+def override_cascade_55w(length_in: float = OVERRIDE_CASCADE_LENGTH_IN, width_in: float = OVERRIDE_CASCADE_WIDTH_IN,
+                         mass_lb: float = OVERRIDE_CASCADE_LB) -> Chassis:
+    """The cascade robot on Override's whole 55 W drive allowance (R11): six
+    2.75 in omnis at 450 rpm.  On each side two blue 11 W motors geared 36:48
+    turn the front and back wheels and one 5.5 W motor turns the middle
+    wheel, through the two stages `six_motor_55w` uses.  Frame, weight, CG and
+    tracking wheel as `override_cascade`.
+    """
+    chassis = _override_cascade_drive(3, "Override cascade 55 W: 4 blue 36:48 + 2 x 5.5 W, 450 rpm 2.75 omni "
+                                         "+ sideways tracking", length_in, width_in, mass_lb)
+    _middle_wheels_on_5_5w(chassis)
+    return chassis
 
 
 def speed_base(mass_lb: float = 13.0) -> Chassis:
@@ -182,6 +231,7 @@ ALL = {
     "four_motor_450": four_motor_450,
     "six_motor_55w": six_motor_55w,
     "override_cascade": override_cascade,
+    "override_cascade_55w": override_cascade_55w,
     "speed_base": speed_base,
     "push_bot": push_bot,
     "tall_bot": tall_bot,
@@ -191,7 +241,9 @@ ALL = {
 }
 
 
-def get(name: str) -> Chassis:
+def get(name: str, **options: float) -> Chassis:
+    """The preset `name`, built with `options`: `mass_lb` for any of them,
+    and `length_in` and `width_in` for the Override cascade robot's."""
     if name not in ALL:
         raise KeyError(f"unknown preset '{name}'; have {sorted(ALL)}")
-    return ALL[name]()
+    return ALL[name](**options)
